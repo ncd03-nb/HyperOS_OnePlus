@@ -6,7 +6,7 @@
 # SDK33 retains donor APEX; --apex-stock supplies SDK34/35/36 system_ext APEX.
 # SDK34 GMS donors also use the verified Android 14 my_bigball Google bundle.
 # SDK33/34/35 keep SELinux enforcing and enable no-auth boot ADB (shell UID2000).
-# SDK33-36 share donor-derived no-auth boot ADB; --force-adb never grants root on Ace 3V.
+# Ace 3V SDK33-36 and HyperOS 4 SDK37 use donor-derived no-auth boot ADB with shell UID2000.
 # --assemble-only performs assembly and policy compilation, skipping image packing.
 
 set -euo pipefail

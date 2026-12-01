@@ -861,6 +861,56 @@ class PortFlowTests(unittest.TestCase):
         self.assertEqual((self.root / 'system/system/etc/init/hw/init.rc').read_bytes(), init)
         self.assertEqual(port.properties(self.root / 'system/system/etc/prop.default')['ro.debuggable'], '1')
 
+    def test_hyperos4_uses_early_shell_adb_and_calendar_allowlist_by_default(self):
+        root = Path(self.tmp.name) / 'hyperos4'
+        fixture(root, 37)
+        port.set_props(root / 'product/etc/build.prop', {
+            'ro.mi.os.version.incremental': 'OS4.0.6.0.XPKMIXM | port'})
+        original_apex = root / 'system/system/apex/com.android.adbd/bin/adbd'
+        original_apex_bytes = original_apex.read_bytes()
+        vendor_policy = root / 'vendor/etc/selinux/vendor_sepolicy.cil'
+        vendor_policy_bytes = vendor_policy.read_bytes()
+        platform_policy = root / 'system/system/etc/selinux/plat_sepolicy.cil'
+        port.write(platform_policy, '(type fixture)\n')
+        stamp = platform_policy.with_name('plat_sepolicy_and_mapping.sha256')
+        port.write(stamp, 'old cache hash\n')
+        usb = root / 'system/system/etc/init/hw/init.usb.rc'
+        port.write(usb, 'service adbd /system/bin/adbd --root_seclabel=u:r:su:s0\n')
+        port.write(root / 'product/priv-app/MiuiCalendar/MiuiCalendar.apk', 'calendar')
+        port.write(root / 'product/etc/permissions/existing.xml',
+                   '<permissions><privapp-permissions package="com.xiaomi.calendar">'
+                   '<permission name="android.permission.STATUS_BAR"/>'
+                   '</privapp-permissions></permissions>')
+
+        report = port.finish(root, 'OnePlusAce3V', None, REPO / 'fixes')
+
+        self.assertTrue(report['noauth_boot_adb'])
+        self.assertFalse(report['force_adb'])
+        self.assertFalse(report['boot_adb']['authentication'])
+        self.assertEqual(report['boot_adb']['shell_uid'], 2000)
+        self.assertEqual(original_apex.read_bytes(), original_apex_bytes)
+        self.assertEqual(vendor_policy.read_bytes(), vendor_policy_bytes)
+        self.assertIn('(allow init adbd_exec (file (mounton)))', platform_policy.read_text())
+        self.assertNotIn('typepermissive', platform_policy.read_text())
+        self.assertNotEqual(stamp.read_text(), 'old cache hash\n')
+        self.assertNotIn('--root_seclabel', usb.read_text())
+        rc = (root / 'system/system/etc/init/hyperos_force_adb.rc').read_text()
+        self.assertIn('on property:init.svc.bootanim=running', rc)
+        self.assertIn('on zygote-start', rc)
+        self.assertIn('/apex/com.android.adbd/bin/adbd bind', rc)
+        self.assertNotIn('setenforce', rc)
+        self.assertEqual(port.properties(root / 'system/system/etc/prop.default'),
+                         {'ro.debuggable': '0', 'ro.secure': '1', 'ro.adb.secure': '0'})
+        meta = port.Metadata(root, 'system')
+        self.assertEqual(meta.fs['system/system/etc/prop.default'], ['0', '0', '0644'])
+        self.assertEqual(meta.ctx['system/system/bin/ace3v-adbd'], ['u:object_r:adbd_exec:s0'])
+        allowlist = report['privapp_permissions']
+        target = ET.parse(root / allowlist['path']).getroot()
+        self.assertEqual(target[0].get('package'), 'com.xiaomi.calendar')
+        self.assertEqual({grant.get('name') for grant in target[0]}, {
+            'android.permission.GET_ACCOUNTS_PRIVILEGED', 'android.permission.INTERACT_ACROSS_USERS',
+            'android.permission.MOUNT_UNMOUNT_FILESYSTEMS', 'android.permission.WRITE_SECURE_SETTINGS'})
+
     def test_apex_source_metadata_replaces_donor_metadata(self):
         stock = Path(self.tmp.name) / 'stock'
         fixture(stock)

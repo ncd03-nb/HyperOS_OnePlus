@@ -569,6 +569,25 @@ def is_hyperos3_sdk36(root, props):
     return sdk(root) == 36 and (major == '3' or (not major and version.startswith('OS3.')))
 
 
+CALENDAR_PRIVAPP = ('MiuiCalendar', (
+    'GET_ACCOUNTS_PRIVILEGED', 'INTERACT_ACROSS_USERS', 'MOUNT_UNMOUNT_FILESYSTEMS',
+    'STATUS_BAR', 'WRITE_SECURE_SETTINGS'))
+
+
+def is_hyperos4_sdk37(root):
+    if sdk(root) != 37:
+        return False
+    for relative in ('product/etc/build.prop', 'system/system/build.prop'):
+        props = properties(root / relative)
+        major = props.get('ro.mi.os.version.code')
+        if major:
+            return major == '4'
+        version = props.get('ro.mi.os.version.incremental', '')
+        if version:
+            return version.startswith('OS4.')
+    return False
+
+
 def install_hyperos3_privapp_permissions(root):
     """Fill the observed HyperOS 3 boot blockers on the product partition."""
     props = properties(root / 'product/etc/build.prop')
@@ -577,9 +596,7 @@ def install_hyperos3_privapp_permissions(root):
 
     applications = {
         'com.miui.personalassistant': ('MIUIPersonalAssistant', ('START_ACTIVITIES_FROM_BACKGROUND',)),
-        'com.xiaomi.calendar': ('MiuiCalendar', (
-            'GET_ACCOUNTS_PRIVILEGED', 'INTERACT_ACROSS_USERS', 'MOUNT_UNMOUNT_FILESYSTEMS',
-            'STATUS_BAR', 'WRITE_SECURE_SETTINGS')),
+        'com.xiaomi.calendar': CALENDAR_PRIVAPP,
     }
     return install_partition_privapp_permissions(root, 'product', 'ace3v-hyperos3', applications)
 
@@ -794,16 +811,20 @@ def secure_adb(root, assets, ace16=False):
     set_props(root / 'vendor/build.prop', {'persist.vendor.usb.config': 'adb'})
     forced = root / 'system/system/etc/init/hyperos_force_adb.rc'
     forced.parent.mkdir(parents=True, exist_ok=True)
-    early_adb = sdk(root) in (33, 34, 35, 36)
+    version = sdk(root)
+    early_adb = version in (33, 34, 35, 36, 37)
     shutil.copy2(assets / ('hyperos_early_adb_a15.rc' if early_adb else 'hyperos_force_adb.rc'), forced)
-    if early_adb:
+    if version in (33, 34, 35, 36):
         remove_adb_property_resets(root)
+    if early_adb:
         usb = root / 'system/system/etc/init/hw/init.usb.rc'
         if usb.exists():
             write(usb, usb.read_text('utf-8').replace(' --root_seclabel=u:r:su:s0', ''))
     if ace16 and (root / 'config/system_fs_config').exists():
         meta = Metadata(root, 'system')
         meta.pin('system/etc/init/hyperos_force_adb.rc')
+        if 'system/system/etc/prop.default' not in meta.fs:
+            meta.pin('system/etc/prop.default')
         meta.save()
 
 
@@ -835,7 +856,9 @@ def select_noauth_adb_profile(root, profiles):
 def install_noauth_boot_adb(root, assets):
     """Use a donor-matched auth-only patch; keep the signed APEX and UID drop."""
     version = sdk(root)
-    cil = root / 'vendor/etc/selinux/vendor_sepolicy.cil'
+    policy_path = ('system/system/etc/selinux/plat_sepolicy.cil' if version == 37
+                   else 'vendor/etc/selinux/vendor_sepolicy.cil')
+    cil = root / policy_path
     policy = cil.read_text('utf-8')
     profiles = assets.parent / f'devices/OnePlusAce3V/android-{version}/boot_adb'
     try:
@@ -885,11 +908,17 @@ def install_noauth_boot_adb(root, assets):
              'on property:apexd.status=activated\n' + action + '\n\n'
              'on property:apexd.status=ready\n' + action + '\n')
     write(rc, text)
-    text = policy
     rule = '(allow init adbd_exec (file (mounton)))'
-    if rule not in text:
-        write(cil, text.rstrip() + '\n; Bind the auth-only daemon after signed APEX activation.\n'
+    if rule not in policy:
+        write(cil, policy.rstrip() + '\n; Bind the auth-only daemon after signed APEX activation.\n'
               + rule + '\n')
+        if version == 37:
+            # Init compares this stamp to its cached copy before loading split CIL.
+            stamp = cil.with_name('plat_sepolicy_and_mapping.sha256')
+            write(stamp, hashlib.sha256(cil.read_bytes()).hexdigest() + '\n')
+            if stamp.relative_to(root).as_posix() not in meta.fs:
+                meta.pin('system/etc/selinux/' + stamp.name)
+                meta.save()
     return {'authentication': False, 'shell_uid': 2000, 'signed_apex_untouched': True,
             'daemon_sha256': descriptor['patched_sha256'],
             'donor_apex_sha256': descriptor['donor_sha256'],
@@ -1305,7 +1334,8 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
     ace16 = device == 'OnePlusAce3V' and sdk(root) == 36
     ace_enforcing = ace14 or ace15
     ace_full = ace_enforcing or ace16
-    ace_adb = ace_full
+    ace_hyperos4 = device == 'OnePlusAce3V' and is_hyperos4_sdk37(root)
+    ace_adb = ace_full or ace_hyperos4
     report = {'device': device, 'donor_sdk': sdk(root), 'ace3v_android16': ace16,
               'ace3v_android15': ace15, 'ace3v_android14': ace14,
               'force_adb': adb, 'secure_boot_adb': False,
@@ -1436,6 +1466,10 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
             report['boringssl_tests'] = 'Original binaries and reboot guards retained'
             harden_enforcing_init(root)
             report['selinux'] = compile_policy(root, compiler, enforcing=True)
+    if ace_hyperos4:
+        report['boot_adb'] = install_noauth_boot_adb(root, assets)
+        report['privapp_permissions'] = install_partition_privapp_permissions(
+            root, 'product', 'ace3v-hyperos4', {'com.xiaomi.calendar': CALENDAR_PRIVAPP})
     if adb and not ace_adb:
         force_adb(root, assets, ace16=ace16)
     if report['donor_sdk'] == 37:

@@ -165,7 +165,7 @@ Options:
 --keep-work           keep the working tree instead of cleaning it up
 --apex-stock <input>  separate Android-matched stock ROM/tree for Ace 3V SDK34/35/36
 --adb-key <public>    optionally authorize one adbkey.pub for authenticated ADB builds
---force-adb           legacy flag; Ace 3V SDK34-36 always enable no-auth ADB with UID2000
+--force-adb           legacy flag; Ace 3V SDK33-36 and HyperOS 4 SDK37 enable no-auth ADB with UID2000
 --assemble-only       assemble and compile policy without repacking images
 ```
 
@@ -288,7 +288,7 @@ touch after boot. The build checks the donor SystemUI, framework and
 SurfaceFlinger and the stock OnePlus composer by SHA-256. The build report
 records whether it applied the profile or skipped it for differing inputs.
 
-Ace 3V SDK34-36 share one no-auth boot ADB installer in `lib/port_compat.py`,
+Ace 3V SDK33-36 and HyperOS 4 SDK37 share one no-auth boot ADB installer in `lib/port_compat.py`,
 used by both `port.sh` and Actions. It keeps `ro.secure=1`, `ro.debuggable=0`
 and shell UID2000, even with the legacy `--force-adb` flag. SDK34/35 retain
 SELinux Enforcing; the existing SDK36 policy selection is unchanged.
@@ -314,6 +314,9 @@ an optional cache; other regions derive their daemon from the donor itself.
 The auth state stays disabled even when vendor sets `ro.adb.secure=1`.
 Unsupported ELF layouts fail before the ADB installer changes the tree;
 a successful build is not a substitute for a device boot test.
+On Ace 3V with HyperOS 4 SDK37, the build starts USB ADB during bootanimation
+and retains the existing SELinux enforcement mode. It fills missing
+MiuiCalendar grants when the app is installed under `/product/priv-app`.
 See [shared boot fixes](docs/boot-fixes.md).
 
 Ace 3V SDK35 removes SetupWizard and retains the minimal Provision fallback.
