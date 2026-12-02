@@ -398,6 +398,43 @@ def link(path, target):
         path.symlink_to(target)
 
 
+def install_ace3v_taiyi(root):
+    """Expose Taiyi assets in the packed system root and fix the V73 backend."""
+    from taiyi import install_qnn
+
+    product = root / 'product/ai/taiyi'
+    mi_ext = root / 'system/mi_ext'
+    relative = 'mi_ext/product/ai/taiyi'
+    alias = root / 'system' / relative
+    if mi_ext.is_symlink():
+        return {'status': 'OEM mi_ext root is a symlink'}
+    assets = product
+    for entry, target in ((mi_ext / 'product', '/product'),
+                          (alias.parent, '/product/ai'), (alias, '/product/ai/taiyi')):
+        if entry.is_symlink():
+            if str(entry.readlink()).replace('\\', '/') != target:
+                return {'status': 'OEM Taiyi symlink points to a different path'}
+            break
+    else:
+        if alias.is_dir():
+            assets = alias
+        elif alias.exists():
+            return {'status': 'OEM Taiyi resource path is occupied'}
+        elif (product / 'config').is_dir():
+            link(alias, '/product/ai/taiyi')
+            metadata = Metadata(root, 'system')
+            for directory in (mi_ext, mi_ext / 'product', alias.parent):
+                rel = directory.relative_to(root / 'system').as_posix()
+                if f'system/{rel}' not in metadata.fs:
+                    metadata.pin(rel, mode='0755')
+            metadata.pin(relative, mode='0777')
+            metadata.save()
+    if not (assets / 'config').is_dir():
+        return {'status': 'Taiyi system assets unavailable'}
+    return {'resource_path': '/mi_ext/product/ai/taiyi',
+            'qnn': install_qnn(assets, root / 'system_ext/lib64/litert')}
+
+
 def assemble(root, ace16):
     if sdk(root) == 37:
         snapshot_donor_identity(root)
@@ -1470,6 +1507,11 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
         report['boot_adb'] = install_noauth_boot_adb(root, assets)
         report['privapp_permissions'] = install_partition_privapp_permissions(
             root, 'product', 'ace3v-hyperos4', {'com.xiaomi.calendar': CALENDAR_PRIVAPP})
+        region = next((props['ro.miui.build.region'] for props in (
+            properties(root / 'product/etc/build.prop'), properties(root / 'product/build.prop'),
+            properties(root / 'system/system/build.prop')) if props.get('ro.miui.build.region')), '')
+        if region.strip().casefold().endswith('global'):
+            report['taiyi'] = install_ace3v_taiyi(root)
     if adb and not ace_adb:
         force_adb(root, assets, ace16=ace16)
     if report['donor_sdk'] == 37:
