@@ -1510,7 +1510,8 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
         region = next((props['ro.miui.build.region'] for props in (
             properties(root / 'product/etc/build.prop'), properties(root / 'product/build.prop'),
             properties(root / 'system/system/build.prop')) if props.get('ro.miui.build.region')), '')
-        if region.strip().casefold().endswith('global'):
+        region = region.strip().casefold()
+        if region in {'eea', 'in', 'id', 'ru', 'tw', 'tr', 'jp', 'hk'} or region.endswith('global'):
             report['taiyi'] = install_ace3v_taiyi(root)
     if adb and not ace_adb:
         force_adb(root, assets, ace16=ace16)

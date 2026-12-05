@@ -865,7 +865,9 @@ class PortFlowTests(unittest.TestCase):
         root = Path(self.tmp.name) / 'hyperos4'
         fixture(root, 37)
         port.set_props(root / 'product/etc/build.prop', {
-            'ro.mi.os.version.incremental': 'OS4.0.6.0.XPKMIXM | port'})
+            'ro.mi.os.version.incremental': 'OS4.0.2.0.XPKEUXM | port',
+            'ro.miui.build.region': 'eea'})
+        (root / 'product/ai/taiyi/config').mkdir(parents=True)
         original_apex = root / 'system/system/apex/com.android.adbd/bin/adbd'
         original_apex_bytes = original_apex.read_bytes()
         vendor_policy = root / 'vendor/etc/selinux/vendor_sepolicy.cil'
@@ -884,6 +886,8 @@ class PortFlowTests(unittest.TestCase):
 
         report = port.finish(root, 'OnePlusAce3V', None, REPO / 'fixes')
 
+        self.assertEqual(report['taiyi']['resource_path'], '/mi_ext/product/ai/taiyi')
+        self.assertEqual(report['taiyi']['qnn'], 'OEM QNN archive absent')
         self.assertTrue(report['noauth_boot_adb'])
         self.assertFalse(report['force_adb'])
         self.assertFalse(report['boot_adb']['authentication'])
