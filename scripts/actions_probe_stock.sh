@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# GitHub Actions helper: download and inspect the stock OnePlus/OPPO ROM before
-# port.sh runs.  The resulting device.conf is consumed only when no verified
-# devices/<profile> matches the stock identifiers.
+# Standalone helper for downloading and inspecting an OPlus stock ROM.
+# The normal port.sh flow performs its own probe from the same inputs.
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -104,7 +103,7 @@ STOCK="$(resolve_stock "$SRC")"
 # payload-dumper-rust is installed by requirements.sh and reads a ROM zip or
 # payload.bin directly.  Extract each partition independently so a missing
 # optional partition never aborts the probe.
-PARTS=(vendor odm my_product system_ext product)
+PARTS=(vendor odm my_manifest my_product my_stock system_ext product)
 EXTRACTED=0
 PAYLOAD_CACHE=""
 
@@ -158,7 +157,7 @@ done
 [ "$EXTRACTED" -gt 0 ] || { warn "no stock partitions could be unpacked for probing"; exit 1; }
 
 log "scanning unpacked stock ROM"
-"$PY" "$HERE/scripts/probe_unpacked.py" "$ROOT" --out-dir "$REPORT" --shell > "$REPORT/probe.env"
+"$PY" "$HERE/scripts/probe_unpacked.py" "$ROOT" --profiles "$HERE/devices" --out-dir "$REPORT" --shell > "$REPORT/probe.env"
 cat "$REPORT/probe_report.txt"
 
 # GitHub step outputs.  The build reuses the already-downloaded stock archive,

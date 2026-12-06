@@ -1,6 +1,7 @@
 # Unpacked stock ROM probe
 
-The repository includes a conservative stock-ROM metadata probe for creating or validating OnePlus device profiles.
+The repository uses the same stock-ROM probe for OnePlus, OPPO and Realme
+builds and for inspecting extracted trees.
 
 ## Windows PowerShell
 
@@ -20,7 +21,9 @@ Optional output directory:
 python3 scripts/probe_unpacked.py /path/to/unpacked-rom
 ```
 
-The input directory may contain any of these unpacked partition trees: `system`, `system_ext`, `product`, `my_product`, `vendor`, `odm`, `vendor_dlkm`, and `odm_dlkm`.
+The input directory may contain any of these unpacked partition trees
+`system`, `system_ext`, `product`, `my_product`, `my_manifest`,
+`my_stock`, `vendor`, `odm`, `vendor_dlkm`, and `odm_dlkm`.
 
 The probe writes `<ROM>/_hyperos_probe/` by default:
 
@@ -37,7 +40,7 @@ Do not infer missing values just to complete a profile. In particular, the activ
 For shell integration, use:
 
 ```bash
-python3 scripts/probe_unpacked.py /path/to/unpacked-rom --shell
+python3 scripts/probe_unpacked.py /path/to/unpacked-rom --profiles devices --shell
 ```
 
 This emits shell-safe `PROBE_*` variables without guessing unresolved values.

@@ -13,11 +13,11 @@ on:
         default: ""
         type: string
       stock_url:
-        description: "OnePlus stock ROM link for that device (full OTA/fastboot zip or payload.bin)"
+        description: "OnePlus, OPPO or Realme stock ROM link (full OTA/fastboot ZIP, payload.bin or super.img)"
         required: true
         type: string
       hyperos_url:
-        description: "HyperOS 2-4 URL: OTA/toolbuild ZIP, super.img, Drive file or GitHub .download.json"
+        description: "MIUI 14 or HyperOS 1-4 donor URL: OTA/toolbuild ZIP, super.img, Drive file or GitHub .download.json"
         required: true
         type: string
       apex_stock_url:
@@ -103,60 +103,37 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      - name: Auto-probe stock ROM
-        id: stock_probe
-        env:
-          STOCK_INPUT: ${{ inputs.stock_url }}
-          GOOGLE_DRIVE_DOWNLOAD_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_DOWNLOAD_CREDENTIALS_JSON }}
-          GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
-          GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          python3 scripts/notify.py download || true
-          chmod +x scripts/actions_probe_stock.sh
-          if ! scripts/actions_probe_stock.sh "$STOCK_INPUT" "$GITHUB_WORKSPACE/.auto_probe" 2>&1 | tee -a build_action.log; then
-            echo "::warning::Automatic stock-ROM probe failed; continuing with normal profile detection."
-            echo "stock_path=$STOCK_INPUT" >> "$GITHUB_OUTPUT"
-            echo "probe_conf=" >> "$GITHUB_OUTPUT"
-            echo "probe_json=" >> "$GITHUB_OUTPUT"
-            echo "probe_report=" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build port
+        id: port
         env:
           GOOGLE_DRIVE_DOWNLOAD_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_DOWNLOAD_CREDENTIALS_JSON }}
           GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
           GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          AUTO_PROFILE_CONF: ${{ steps.stock_probe.outputs.probe_conf }}
-          STOCK_PROBED_PATH: ${{ steps.stock_probe.outputs.stock_path }}
+          DEVICE_PROFILE: ${{ inputs.device }}
+          OUTPUT_NAME: ${{ inputs.name }}
           FORCE_ADB: ${{ inputs.force_adb }}
           APEX_STOCK_INPUT: ${{ inputs.apex_stock_url }}
         run: |
           set -o pipefail
-          STOCK_INPUT="$STOCK_PROBED_PATH"
-          [ -n "$STOCK_INPUT" ] || STOCK_INPUT="${{ inputs.stock_url }}"
-          ARGS=(--stock "$STOCK_INPUT" --hyperos "${{ inputs.hyperos_url }}")
+          ARGS=(--stock "$BASE_ROM_URL" --hyperos "$PORT_ROM_URL")
           [ -z "$APEX_STOCK_INPUT" ] || ARGS+=(--apex-stock "$APEX_STOCK_INPUT")
-          if [ -n "${{ inputs.device }}" ]; then
-            [[ "${{ inputs.device }}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid device profile"; exit 1; }
-            [ "${{ inputs.device }}" != "_template" ] || { echo "The template is not buildable"; exit 1; }
-            [ -f "devices/${{ inputs.device }}/device.conf" ] || { echo "Unknown device profile"; exit 1; }
-            ARGS+=(--device "${{ inputs.device }}")
-          fi
-          [ -n "${{ inputs.name }}" ] && ARGS+=(--name "${{ inputs.name }}")
+          [ -z "$DEVICE_PROFILE" ] || ARGS+=(--device "$DEVICE_PROFILE")
+          [ -z "$OUTPUT_NAME" ] || ARGS+=(--name "$OUTPUT_NAME")
           ./port.sh "${ARGS[@]}" 2>&1 | tee -a build_action.log
+          ZIP_NAME="$(cat build_info/output_zip.txt)"
+          [ -f "out/$ZIP_NAME" ]
+          echo "zip=out/$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ZIP_NAME%.zip}" >> "$GITHUB_OUTPUT"
 
       - name: Add stock probe to summary
         if: always()
-        env:
-          PROBE_REPORT: ${{ steps.stock_probe.outputs.probe_report }}
         run: |
-          if [ -n "$PROBE_REPORT" ] && [ -f "$PROBE_REPORT" ]; then
+          if [ -f build_info/stock_probe.txt ]; then
             {
               echo "## Stock ROM auto-probe"
               echo '```text'
-              cat "$PROBE_REPORT"
+              cat build_info/stock_probe.txt
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -168,7 +145,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Stock-ROM-probe
-          path: .auto_probe/report/*
+          path: |
+            build_info/stock_probe.*
+            build_info/donor_identity.json
           if-no-files-found: ignore
           retention-days: 7
 
@@ -178,7 +157,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HyperOS-port
+          name: ${{ steps.port.outputs.artifact_name }}
           path: out/*.img
           if-no-files-found: error
           compression-level: 0
@@ -190,6 +169,7 @@ jobs:
           GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
           GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          PORT_ZIP: ${{ steps.port.outputs.zip }}
         run: |
           python3 scripts/notify.py upload || true
           if [ -z "$GDRIVE_FOLDER_ID" ]; then
@@ -201,9 +181,8 @@ jobs:
             exit 0
           fi
           python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth
-          ZIP="$(ls out/*.zip | head -n1)"
           set +e
-          GDRIVE_URL="$(python3 scripts/upload_gdrive.py "$ZIP")"
+          GDRIVE_URL="$(python3 scripts/upload_gdrive.py "$PORT_ZIP")"
           RC=$?
           set -e
           if [ "$RC" -ne 0 ]; then
@@ -217,9 +196,10 @@ jobs:
         if: ${{ inputs.upload_pixeldrain }}
         env:
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          PORT_ZIP: ${{ steps.port.outputs.zip }}
         run: |
           [ -n "$PIXELDRAIN_API_KEY" ] || { echo "::warning::PIXELDRAIN_API_KEY not set; skipping upload."; exit 0; }
-          ZIP="$(ls out/*.zip | head -n1)"; NAME="$(basename "$ZIP")"
+          ZIP="$PORT_ZIP"; NAME="$(basename "$ZIP")"
           echo "uploading $NAME ($(du -h "$ZIP" | cut -f1)) to pixeldrain"
           CODE="$(curl -s -w '%{http_code}' -o pd.json -T "$ZIP" -u ":$PIXELDRAIN_API_KEY" \
             "https://pixeldrain.com/api/filesystem/me/$NAME?make_parents=true")"

@@ -121,7 +121,7 @@ def message(status: str) -> str:
         f"ID {os.getenv('GITHUB_RUN_ID')}" if os.getenv("GITHUB_RUN_ID") else "",
     ]
     lines = [
-        "<b>Build HyperOS 4</b>",
+        "<b>Port HyperOS / MIUI</b>",
         f"• <b>Trạng thái:</b> <code>{esc(marker)}</code> — <b>{esc(title)}</b>",
         f"• <b>Mã build:</b> <code>{esc(build_id)}</code>",
         f"• <b>Tiến trình:</b> {esc(progress(status, previous))}",
@@ -129,8 +129,9 @@ def message(status: str) -> str:
     fields = [
         ("Người build", os.getenv("BUILDER_NAME", ""), False),
         ("Thiết bị", read("device_name.txt"), True),
-        ("Mã thiết bị", read("device_model.txt") or read("device_code.txt"), True),
-        ("ROM nền", read("rom_version.txt"), True),
+        ("Model", read("device_model.txt"), True),
+        ("Codename", read("device_code.txt"), True),
+        ("ROM donor", read("rom_version.txt"), True),
         ("File output", read("output_zip.txt"), True),
         ("Kho lưu trữ", os.getenv("GITHUB_REPOSITORY", ""), True),
         ("Lượt chạy", " / ".join(x for x in run_bits if x), True),
@@ -175,15 +176,16 @@ def save_github_env(name: str, value: str) -> None:
 
 def final_alert(status: str) -> str:
     titles = {
-        "success": "✅ BUILD HYPEROS 4 HOÀN TẤT",
-        "fail": "❌ BUILD HYPEROS 4 THẤT BẠI",
-        "cancelled": "⛔ BUILD HYPEROS 4 ĐÃ HỦY",
+        "success": "✅ PORT ROM HOÀN TẤT",
+        "fail": "❌ PORT ROM THẤT BẠI",
+        "cancelled": "⛔ PORT ROM ĐÃ HỦY",
     }
     lines = [
         f"<b>{titles[status]}</b>",
         f"• <b>Mã build:</b> <code>{esc(os.getenv('TELEGRAM_BUILD_ID', 'manual-build'))}</code>",
     ]
-    device = read("device_model.txt") or read("device_code.txt") or read("device_name.txt")
+    name, model = read("device_name.txt"), read("device_model.txt")
+    device = f"{name} ({model})" if name and model and name != model else name or model or read("device_code.txt")
     if device:
         lines.append(f"• <b>Thiết bị:</b> <code>{esc(device)}</code>")
     output = read("output_zip.txt")

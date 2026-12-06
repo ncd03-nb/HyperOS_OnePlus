@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract HyperOS-porting metadata from an unpacked OnePlus/OPPO stock ROM.
+"""Extract HyperOS-porting metadata from an unpacked OPlus stock ROM.
 
 Only values backed by ROM text/XML are auto-filled. Runtime-only values such as
 an active SurfaceFlinger display ID or FOD coordinates are never guessed.
@@ -11,7 +11,11 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
-PARTS = ("system", "system_ext", "product", "my_product", "vendor", "odm", "vendor_dlkm", "odm_dlkm")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from rom_identity import select_profile, stock_identity
+
+PARTS = ("system", "system_ext", "product", "my_product", "my_manifest", "my_stock",
+         "vendor", "odm", "vendor_dlkm", "odm_dlkm")
 RATES = {30, 48, 50, 60, 72, 90, 96, 120, 144, 165}
 
 
@@ -37,17 +41,19 @@ def roots(root: Path):
 
 
 def prop_db(root: Path):
-    db = defaultdict(list); seen = set()
-    for base in roots(root):
-        for pat in ("*.prop", "build.prop"):
-            for p in base.rglob(pat):
-                if not p.is_file() or p in seen: continue
-                seen.add(p)
-                for raw in text(p, 2 * 1024 * 1024).splitlines():
-                    s = raw.strip()
-                    if not s or s.startswith("#") or "=" not in s: continue
-                    k, v = s.split("=", 1); k, v = k.strip(), v.strip().strip("\r")
-                    if k and v: db[k].append((v, p))
+    db = defaultdict(list)
+    candidates = list(root.glob("*.prop")) + list((root / "etc").glob("*.prop"))
+    for base in roots(root)[1:]:
+        candidates.extend(base.rglob("*.prop"))
+    seen = {path for path in candidates if path.is_file() and not path.is_symlink()}
+    for path in sorted(seen, key=lambda p: (p.name != "build.prop", len(p.parts), p.as_posix())):
+        for raw in text(path, 2 * 1024 * 1024).splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = (item.strip() for item in line.split("=", 1))
+            if key and value:
+                db[key].append((value, path))
     return db, sorted(seen)
 
 
@@ -84,7 +90,12 @@ def resolution(root, db):
     for k in ("persist.sys.miui_resolution", "ro.vendor.display.miui_resolution", "ro.oplus.display.wm_size", "ro.vendor.display.resolution"):
         for v, p in db.get(k, []):
             q = pair(v)
-            if q: return {"value": q, "source": f"{rel(p, root)}:{k}", "confidence": "high"}, []
+            if q:
+                result = {"value": q, "source": f"{rel(p, root)}:{k}", "confidence": "high"}
+                triplet = v.split(",")
+                if len(triplet) == 3:
+                    result["scale_density"] = int(triplet[2])
+                return result, []
     candidates = []
     for p in xmls(root, ("displayconfig", "display_id_")):
         try: node = ET.fromstring(text(p))
@@ -152,12 +163,20 @@ def fod_geometry(root, db):
         "size": ("persist.vendor.sys.fp.fod.size.width_height", "persist.vendor.sys.fp.fod.size"),
         "target": ("persist.vendor.sys.fp.fod.us.target", "persist.vendor.sys.fp.fod.target"),
     }
-    out = {k: first(db, root, v) for k, v in keys.items()}
-    for kind, token in (("location", "location"), ("size", "size"), ("target", "target")):
-        if out[kind]: continue
-        for k, vals in db.items():
-            if "fod" in k.lower() and token in k.lower() and vals:
-                v, p = vals[0]; out[kind] = {"value": v, "source": f"{rel(p, root)}:{k}", "confidence": "medium"}; break
+    out = {}
+    for kind, direct in keys.items():
+        count = 4 if kind == "target" else 2
+        fallback = tuple(key for key in db if "fod" in key.lower() and kind in key.lower()
+                         and key not in direct)
+        out[kind] = None
+        for key in (*direct, *fallback):
+            entry = next((value for value in db.get(key, ())
+                          if re.fullmatch(r"\d+(?:,\s*\d+){" + str(count - 1) + "}", value[0])), None)
+            if entry:
+                geometry, path = entry
+                out[kind] = {"value": geometry.replace(" ", ""), "source": f"{rel(path, root)}:{key}",
+                             "confidence": "high" if key in direct else "medium"}
+                break
     out["note"] = None if out["location"] and out["size"] else "Runtime/SurfaceFlinger capture required; no guessed FOD geometry was generated."
     return out
 
@@ -208,12 +227,19 @@ def battery(root):
     return None
 
 
-def probe(root):
+def probe(root, profiles=None, override=None):
     db, prop_files = prop_db(root)
     get = lambda ks: first(db, root, ks)
-    model = get(("ro.product.vendor.model", "ro.product.odm.model", "ro.product.model"))
-    device = get(("ro.product.vendor.device", "ro.product.odm.device", "ro.build.product", "ro.product.device"))
-    market = get(("ro.vendor.oplus.market.name", "ro.product.odm.marketname", "ro.product.marketname"))
+    identity = stock_identity(db, root)
+    profile_name, profile = select_profile(identity, profiles, override) if profiles else ("", {})
+    model = value(identity, "model") or profile.get("model", "")
+    device = value(identity, "device") or ""
+    market = value(identity, "market_name")
+    if not market and model.casefold() == profile.get("model", "").casefold():
+        market = profile.get("name")
+    target = {"name": market or model or device or "Unknown OPlus device",
+              "model": model, "device": device, "brand": value(identity, "brand") or "",
+              "profile": profile_name, "status": profile.get("status", "Experimental")}
     density = as_int(get(("ro.sf.lcd_density", "ro.oplus.density.qhd_default", "persist.vendor.display.lcd_density", "ro.oplus.density.fhd_default")))
     fhd = as_int(get(("ro.oplus.density.fhd_default",)))
     res, candidates = resolution(root, db); ids = display_ids(root); fg = fod_geometry(root, db); ft = features(root); br = brightness(root)
@@ -223,7 +249,8 @@ def probe(root):
     if not fg["location"] or not fg["size"]: unresolved.append("FOD geometry")
     return {
         "root": str(root),
-        "identity": {"model": model, "device": device, "market_name": market,
+        "target": target,
+        "identity": {**identity,
                      "soc": get(("ro.soc.model", "ro.board.platform", "ro.hardware")),
                      "project": get(("ro.boot.prjname", "ro.vendor.oplus.project", "ro.boot.project_name"))},
         "display": {"density": density, "fhd_default_density": fhd, "resolution": res,
@@ -245,19 +272,22 @@ def value(p, *keys):
 
 
 def make_conf(p):
-    model, dev = value(p, "identity", "model") or "UNKNOWN", value(p, "identity", "device") or "UNKNOWN"
-    market = value(p, "identity", "market_name") or model; dens = value(p, "display", "density")
-    res = value(p, "display", "resolution"); fhd = value(p, "display", "fhd_default_density") or 480
+    target = p["target"]
+    model, dev = target["model"] or "UNKNOWN", target["device"] or "UNKNOWN"
+    market = target["name"]; dens = value(p, "display", "density")
+    resolution_info = p["display"]["resolution"] or {}
+    res = resolution_info.get("value")
+    scale = resolution_info.get("scale_density") or value(p, "display", "fhd_default_density") or dens
     loc, size, target = value(p, "fingerprint", "geometry", "location"), value(p, "fingerprint", "geometry", "size"), value(p, "fingerprint", "geometry", "target")
     lines = ["# Generated by scripts/probe_unpacked.py", "# Review unresolved fields before marking this profile verified.",
              f"name={market}", f"model={model}", f"match_models={model}" if model != "UNKNOWN" else "# match_models=UNKNOWN",
              f"match_devices={dev}" if dev != "UNKNOWN" else "# match_devices=UNKNOWN", "status=Experimental",
              f"density={dens}" if dens else "# density=UNKNOWN",
-             f"miui_resolution={res[0]},{res[1]},{fhd}" if isinstance(res, list) and len(res) == 2 else "# miui_resolution=WIDTH,HEIGHT,480  # unresolved",
+             f"miui_resolution={res[0]},{res[1]},{scale}" if res and scale else "# miui_resolution=WIDTH,HEIGHT,SCALE  # unresolved",
              f"fod_location={loc}" if loc else "# fod_location=X,Y  # runtime/unresolved",
              f"fod_size={size}" if size else "# fod_size=WIDTH,HEIGHT  # runtime/unresolved",
              f"fod_target={target}" if target else "# fod_target=LEFT,TOP,RIGHT,BOTTOM  # runtime/unresolved",
-             f"marketname={market}", "camera_gdrive_id=", ""]
+             f"marketname={market}", "camera_source=donor", ""]
     return "\n".join(lines)
 
 
@@ -266,7 +296,11 @@ def report(p):
     res = value(p, "display", "resolution"); rs = f"{res[0]}x{res[1]}" if isinstance(res, list) else "UNKNOWN"
     rates = ", ".join(str(x["hz"]) for x in p["display"]["refresh_rates"]); ids = ", ".join(x["id"] for x in p["display"]["display_id_candidates"])
     b, h = p["brightness"]["selected"], p["brightness"]["hbm"]
-    lines = ["OnePlus/OPPO unpacked ROM probe", "================================", f"Root: {p['root']}", "",
+    target = p["target"]
+    lines = ["OPlus stock ROM probe", "================================", f"Root: {p['root']}", "",
+             f"Target: {target['name']} ({target['model'] or 'UNKNOWN'})",
+             f"Brand: {target['brand'] or 'UNKNOWN'}",
+             f"Profile: {target['profile'] or 'automatic'} ({target['status']})",
              f"Model: {v('identity','model')}", f"Device: {v('identity','device')}", f"Market: {v('identity','market_name')}",
              f"SoC: {v('identity','soc')}", f"Project: {v('identity','project')}", "", f"Resolution: {rs}", f"Density: {v('display','density')}",
              f"Refresh: {rates + ' Hz' if rates else 'UNKNOWN'}", f"Display IDs: {ids or 'none found'}", f"FOD type: {v('fingerprint','type')}",
@@ -279,7 +313,9 @@ def report(p):
 
 
 def shell(p):
-    fields = {"PROBE_MODEL": value(p,"identity","model"), "PROBE_DEVICE": value(p,"identity","device"), "PROBE_MARKET_NAME": value(p,"identity","market_name"),
+    target = p["target"]
+    fields = {"PROBE_MODEL": target["model"], "PROBE_DEVICE": target["device"],
+              "PROBE_MARKET_NAME": target["name"], "PROBE_PROFILE": target["profile"],
               "PROBE_SOC": value(p,"identity","soc"), "PROBE_PROJECT": value(p,"identity","project"), "PROBE_DENSITY": value(p,"display","density"),
               "PROBE_FOD_TYPE": value(p,"fingerprint","type"), "PROBE_FOD_LOCATION": value(p,"fingerprint","geometry","location"),
               "PROBE_FOD_SIZE": value(p,"fingerprint","geometry","size"), "PROBE_FOD_TARGET": value(p,"fingerprint","geometry","target")}
@@ -291,10 +327,22 @@ def shell(p):
 
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument("root"); a.add_argument("--out-dir"); a.add_argument("--shell", action="store_true"); a.add_argument("--json", action="store_true"); args = a.parse_args()
+    a = argparse.ArgumentParser()
+    a.add_argument("root")
+    a.add_argument("--out-dir")
+    a.add_argument("--profiles", type=Path)
+    a.add_argument("--device")
+    a.add_argument("--shell", action="store_true")
+    a.add_argument("--json", action="store_true")
+    args = a.parse_args()
     root = Path(args.root).expanduser().resolve()
     if not root.is_dir(): print(f"ERROR: unpacked ROM directory not found: {root}", file=sys.stderr); return 2
-    p = probe(root); out = Path(args.out_dir).expanduser().resolve() if args.out_dir else root / "_hyperos_probe"; out.mkdir(parents=True, exist_ok=True)
+    try:
+        p = probe(root, args.profiles, args.device)
+    except ValueError as error:
+        a.exit(1, f"Stock ROM probe error: {error}\n")
+    out = Path(args.out_dir).expanduser().resolve() if args.out_dir else root / "_hyperos_probe"
+    out.mkdir(parents=True, exist_ok=True)
     (out/"probe.json").write_text(json.dumps(p, indent=2, ensure_ascii=False)+"\n", "utf-8"); (out/"probe_report.txt").write_text(report(p), "utf-8"); (out/"device.conf.generated").write_text(make_conf(p), "utf-8")
     sys.stdout.write(shell(p) if args.shell else (json.dumps(p, indent=2, ensure_ascii=False)+"\n" if args.json else report(p)))
     if not args.shell and not args.json: print(f"Wrote: {out}")

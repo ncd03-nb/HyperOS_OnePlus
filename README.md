@@ -1,11 +1,10 @@
-# HyperOS port for OnePlus
+# HyperOS port for OnePlus, OPPO and Realme
 
-An auto-porter that builds a Xiaomi ROM for OnePlus phones. It supports
+An auto-porter that builds a Xiaomi ROM for OPlus phones. It supports
 **MIUI14 Android 13** on Ace 3V and **HyperOS 1, 2, 3 and 4** as the donor,
-combined with a OnePlus stock ROM:
+combined with a OnePlus, OPPO or Realme stock ROM:
 
-- `vendor` and `odm` come from the **OnePlus stock ROM**, so the hardware stack
-  stays OnePlus.
+- `vendor` and `odm` come from the **target's stock ROM**.
 - `system`, `system_ext` and `product` come from the **HyperOS donor**, with
   `mi_ext` merged in.
 
@@ -71,14 +70,28 @@ built-in Python payload extractor, so it still works offline.
 ## Local build
 
 ```bash
-./port.sh --stock <oneplus-stock> --hyperos <hyperos-rom>
+./port.sh --stock <oplus-stock> --hyperos <hyperos-rom>
 ```
 
-The target is detected from the OnePlus stock `vendor`/`odm` properties. A
-verified folder under `devices/` is preferred. If none matches, the porter
-creates an in-memory automatic profile from the stock model, codename, density,
-market name and FOD props, then continues the build. `--device` remains an
-optional manual override (for example, `OnePlus13`).
+The porter reads the target model and hardware codename from stock properties
+and prefers the English marketing name when the ROM includes it. For archive
+inputs, it also checks `my_manifest`, `my_product` and `my_stock` when available.
+It matches the stock model first and then explicit codename aliases in
+`devices/`. `--device` remains an optional profile override. A ROM without a
+matching profile uses the same assembly and packaging flow with an experimental
+profile derived from its stock metadata.
+
+CLI and Actions use the same default output name. For example:
+
+```text
+HyperOS_OnePlusAce3V_PJF110_annibale_OS4.0.6.0.XPKMIXM_A17_Port.zip
+```
+
+The name includes the target's marketing name and model, the donor codename and
+full build version, and the Android release. If the marketing name is missing,
+the model is used on its own. `build_info/stock_probe.json` records where the
+target fields came from. `build_info/donor_identity.json` records the separate
+donor identity used for packaging.
 `--stock`, `--hyperos` and `--apex-stock` accept a URL, an OTA/fastboot/recovery
 ZIP, `payload.bin`, a raw or Android sparse `super.img`, a directory of raw
 images, or extracted trees with their `config/` metadata. ZIPs built by
@@ -158,7 +171,7 @@ Options:
 
 ```text
 --device <name>       optional target-profile override; normally auto-detected
---name <basename>     output zip basename (default: HyperOS-<device>-port)
+--name <basename>     override the generated ZIP basename
 --out <dir>           output directory (default: out)
 --work <dir>          working directory (default: work)
 --res <dir>           overlay directory (default: RES)
@@ -179,12 +192,13 @@ the Google Drive download (`lib/gdrive.py`).
 1. Fork this repo.
 2. For the automatic pixeldrain upload, add your key under **Settings → Secrets
    and variables → Actions** as `PIXELDRAIN_API_KEY`.
-3. Open the **Actions** tab, pick **Build HyperOS for OnePlus**, and **Run
+3. Open the **Actions** tab, pick **Port HyperOS**, and **Run
    workflow**.
-4. Enter a device profile name, then paste the OnePlus stock ROM link and the
-   HyperOS link. The profile must be a verified folder in `devices/`.
+4. Paste the target's stock ROM link and the Xiaomi donor link. Leave the
+   profile blank for automatic detection.
 
-The finished zip is attached to the run as an artifact. **Upload to Google
+The Actions artifact uses the generated name and contains the five images.
+The cloud upload receives the finished ZIP. **Upload to Google
 Drive** is on by default: configure `GDRIVE_FOLDER_ID` and either
 `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_OAUTH_CREDENTIALS_JSON` as Actions
 secrets. A service-account Drive folder must be shared with that account. If an
@@ -202,10 +216,11 @@ devices/OnePlus13/
   displayconfig/display_id_<panelid>.xml      # brightness / refresh / density map
 ```
 
-Start from `devices/_template/` to replace an automatic profile with a verified
-one. Automatic builds intentionally do not stop when properties are missing:
-they use conservative fallback display/FOD values and a donor feature file.
-They are experimental and should be tested with recovery or fastboot available.
+Start from `devices/_template/` to replace an automatic profile with a device
+profile. Automatic builds use stock display and FOD values when available and
+retain the donor camera. Features such as boot, display, fingerprint and camera
+still need verification on each target. The OnePlus-specific compatibility
+blocks apply to the bundled OnePlus profiles.
 
 `device.conf`:
 
