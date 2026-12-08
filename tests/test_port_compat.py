@@ -495,6 +495,46 @@ class PortFlowTests(unittest.TestCase):
             self.assertFalse(any(key == relative or key.startswith(relative + '/')
                                  for records in (meta.fs, meta.ctx) for key in records))
 
+    def test_ace3v_removes_qcrilmsgtunnel_and_prunes_metadata_keeping_qcrilhook(self):
+        tunnel = self.root / 'system_ext/priv-app/qcrilmsgtunnel'
+        port.write(tunnel / 'qcrilmsgtunnel.apk', 'donor qcrilmsgtunnel')
+        port.write(tunnel / 'oat/arm64/qcrilmsgtunnel.odex', 'stale odex')
+        meta = port.Metadata(self.root, 'system_ext')
+        for rel, mode in (('priv-app/qcrilmsgtunnel', '0755'),
+                          ('priv-app/qcrilmsgtunnel/qcrilmsgtunnel.apk', '0644'),
+                          ('priv-app/qcrilmsgtunnel/oat', '0755'),
+                          ('priv-app/qcrilmsgtunnel/oat/arm64', '0755'),
+                          ('priv-app/qcrilmsgtunnel/oat/arm64/qcrilmsgtunnel.odex', '0644')):
+            meta.pin(rel, mode=mode)
+        meta.save()
+        qcrilhook_xml = self.root / 'system_ext/etc/permissions/qcrilhook.xml'
+        qcrilhook_jar = self.root / 'system_ext/framework/qcrilhook.jar'
+        port.write(qcrilhook_xml, '<permissions><library name="com.qualcomm.qcrilhook"/></permissions>\n')
+        port.write(qcrilhook_jar, 'jar bytes')
+
+        self.assertTrue(port.remove_qcrilmsgtunnel(self.root))
+        self.assertFalse(tunnel.exists())
+        updated_meta = port.Metadata(self.root, 'system_ext')
+        prefix = 'system_ext/priv-app/qcrilmsgtunnel'
+        self.assertFalse(any(key == prefix or key.startswith(prefix + '/')
+                             for records in (updated_meta.fs, updated_meta.ctx) for key in records))
+        self.assertTrue(qcrilhook_xml.is_file())
+        self.assertTrue(qcrilhook_jar.is_file())
+        self.assertFalse(port.remove_qcrilmsgtunnel(self.root))
+
+        port.write(tunnel / 'qcrilmsgtunnel.apk', 'donor qcrilmsgtunnel')
+        port.assemble(self.root, True)
+        stock = Path(self.tmp.name) / 'stock_qcril'
+        fixture(stock)
+        with patch.object(port, 'compile_policy', return_value={'compiled': True}):
+            report = port.finish(self.root, 'OnePlusAce3V', stock, REPO / 'fixes')
+        self.assertTrue(report['qcrilmsgtunnel_removed'])
+        self.assertFalse(tunnel.exists())
+
+        script = (REPO / 'port.sh').read_text('utf-8')
+        self.assertIn('\nrm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"\n', script)
+        self.assertNotIn('[ "$ACE_FULL" -eq 1 ] || rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"', script)
+
     def test_noauth_adb_rejects_unknown_donor_or_tampered_asset_before_changes(self):
         assets = self.a15_assets()
         profile = assets.parent / 'devices/OnePlusAce3V/android-35/boot_adb'

@@ -1048,6 +1048,31 @@ def remove_setupwizard(root):
     return removed
 
 
+def remove_qcrilmsgtunnel(root):
+    """Remove Xiaomi's qcrilmsgtunnel whose blocking OEM hooks ANR-loop com.android.phone on OnePlus RIL."""
+    key = 'system_ext/priv-app/qcrilmsgtunnel'
+    path = root / key
+    removed = False
+    if path.exists() or path.is_symlink():
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            if not path.resolve().is_relative_to(root.resolve()):
+                raise ValueError('qcrilmsgtunnel path escapes the port tree')
+            shutil.rmtree(path)
+        removed = True
+    meta = Metadata(root, 'system_ext')
+    pruned = False
+    for records in (meta.fs, meta.ctx):
+        for record in list(records):
+            if record == key or record.startswith(key + '/'):
+                del records[record]
+                pruned = True
+    if pruned:
+        meta.save()
+    return removed or pruned
+
+
 def relabel_bootstrap_loop_control(root):
     """Relabel /dev/loop-control before ueventd so apexd-bootstrap can stat it on newer ramdisks."""
     path = root / 'system/system/etc/init/hw/init.rc'
@@ -1465,6 +1490,7 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
     if ace_full:
         if ace_enforcing:
             report['setupwizard_removed'] = remove_setupwizard(root)
+        report['qcrilmsgtunnel_removed'] = remove_qcrilmsgtunnel(root)
         if ace15:
             report['google_factory_modules'] = install_a15_gms_factory_modules(
                 root, assets.parent / 'devices/OnePlusAce3V/android-35')

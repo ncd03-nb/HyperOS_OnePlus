@@ -451,7 +451,7 @@ else
 fi
 
 log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
-[ "$ACE_FULL" -eq 1 ] || rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
+rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
 
 # SHARED_DEVICE_CAMERA_SOURCE
 CAMERA_SOURCE="${DEV_camera_source:-donor}"

@@ -349,6 +349,7 @@ def finish(root, assets, compiler, port, adb=False):
         port.write(path, '')
     port.set_props(root / 'system_ext/etc/build.prop', {'persist.sys.qseelogd': 'false'})
     report['setupwizard_removed'] = port.remove_setupwizard(root)
+    report['qcrilmsgtunnel_removed'] = port.remove_qcrilmsgtunnel(root)
     report['optional_oem_bind_wait_removed'] = port.remove_optional_oem_bind_wait(root)
     provision = root / 'system_ext/priv-app/Provision'
     for name in ('oat', 'lib'):
