@@ -350,6 +350,93 @@ class PortFlowTests(unittest.TestCase):
                     else:
                         self.assertFalse(eu['installed'])
 
+    def test_xiaomieu_a15_hyperos3_privapp_detects_system_build_prop_and_scopes_to_eu(self):
+        stock = Path(self.tmp.name) / 'stock15_eu'
+        fixture(stock, 35)
+        profile = REPO / 'devices/OnePlusAce3V/android-35'
+        applications = json.loads((profile / 'xiaomieu_privapp.json').read_text())
+        for flavor in ('cn', 'xiaomieu_os2', 'xiaomieu_os3'):
+            with self.subTest(flavor=flavor):
+                root = Path(self.tmp.name) / ('eu15_' + flavor)
+                fixture(root, 35)
+                self.root = root
+                assets = self.a15_assets(35)
+                port.assemble(root, True)
+                product_props = {'ro.mi.os.version.incremental': 'OS3.0.3.0.VLTCNXM | palaziks',
+                                 'ro.mi.os.version.code': '3'}
+                if flavor == 'xiaomieu_os2':
+                    product_props = {'ro.mi.os.version.incremental': 'OS2.0.219.0.VLTCNXM',
+                                     'ro.mi.os.version.code': '2'}
+                port.set_props(root / 'product/etc/build.prop', product_props)
+                if flavor in ('xiaomieu_os2', 'xiaomieu_os3'):
+                    port.set_props(root / 'system/system/build.prop', {
+                        'ro.xiaomi.eu.ota_device': 'MAYFLY',
+                        'ro.product.mod_device': 'mayfly_xiaomieu_global'})
+                for part, apps in applications.items():
+                    for folder, _ in apps.values():
+                        port.write(root / part / 'priv-app' / folder / 'source.apk', 'preloaded')
+
+                with patch.object(port, 'compile_policy', return_value={'permissive_types': 0}):
+                    report = port.finish(root, 'OnePlusAce3V', stock, assets)
+                eu = report['xiaomieu_privapp_permissions']
+                target = root / 'product/etc/permissions/privapp-permissions-ace3v-hyperos3-eu.xml'
+                if flavor == 'xiaomieu_os3':
+                    self.assertTrue(eu['installed'])
+                    self.assertTrue(target.is_file())
+                    grants = eu['partitions']['product']['grants']
+                    self.assertEqual(len(grants), 59)
+                    self.assertEqual({entry['package'] for entry in grants}, set(applications['product']))
+                    meta = port.Metadata(root, 'product')
+                    relative = target.relative_to(root).as_posix()
+                    self.assertEqual(meta.fs[relative], ['0', '0', '0644'])
+                    self.assertEqual(meta.ctx[relative], ['u:object_r:system_file:s0'])
+
+                    port.write(root / 'product/etc/permissions/existing.xml',
+                               '<permissions><privapp-permissions package="com.xiaomi.aicr">'
+                               '<permission name="android.permission.DUMP"/>'
+                               '</privapp-permissions></permissions>')
+                    rerun = port.install_xiaomieu_privapp_permissions(root, profile)
+                    rerun_grants = rerun['partitions']['product']['grants']
+                    self.assertEqual(len(rerun_grants), 58)
+                    self.assertNotIn('com.xiaomi.aicr', {entry['package'] for entry in rerun_grants})
+                else:
+                    self.assertFalse(eu['installed'])
+                    self.assertFalse(target.exists())
+
+    def test_relabel_bootstrap_loop_control_inserts_before_ueventd_and_is_idempotent(self):
+        init = self.root / 'system/system/etc/init/hw/init.rc'
+        port.write(init, 'on early-init\n    start ueventd\n    exec_start apexd-bootstrap\n')
+        self.assertTrue(port.relabel_bootstrap_loop_control(self.root))
+        expected = ('on early-init\n    restorecon /dev/loop-control\n'
+                    '    start ueventd\n    exec_start apexd-bootstrap\n')
+        self.assertEqual(init.read_text(), expected)
+        first = init.read_bytes()
+        self.assertFalse(port.relabel_bootstrap_loop_control(self.root))
+        self.assertEqual(init.read_bytes(), first)
+
+        root35 = Path(self.tmp.name) / 'loop35'
+        fixture(root35, 35)
+        self.root = root35
+        assets35 = self.a15_assets(35)
+        init35 = root35 / 'system/system/etc/init/hw/init.rc'
+        port.write(init35, init35.read_text() + '\non early-init\n    start ueventd\n')
+        port.assemble(root35, True)
+        stock35 = Path(self.tmp.name) / 'stock35_loop'
+        fixture(stock35, 35)
+        with patch.object(port, 'compile_policy', return_value={'permissive_types': 0}):
+            report35 = port.finish(root35, 'OnePlusAce3V', stock35, assets35)
+        self.assertTrue(report35['loop_control_relabel'])
+        self.assertIn('    restorecon /dev/loop-control\n    start ueventd\n', init35.read_text())
+
+        root37 = Path(self.tmp.name) / 'loop37'
+        fixture(root37, 37)
+        init37 = root37 / 'system/system/etc/init/hw/init.rc'
+        port.write(init37, init37.read_text() + '\non early-init\n    start ueventd\n')
+        before37 = init37.read_bytes()
+        port.assemble(root37, False)
+        port.finish(root37, 'OnePlusAce3V', None, REPO / 'fixes')
+        self.assertEqual(init37.read_bytes(), before37)
+
     def test_a14_abi_alignment_is_idempotent_and_rejects_other_hardware(self):
         path = self.root / 'system/system/build.prop'
         port.align_a14_arm64_abi(self.root)

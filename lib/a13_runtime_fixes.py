@@ -354,6 +354,7 @@ def finish(root, assets, compiler, port, adb=False):
     for name in ('oat', 'lib'):
         shutil.rmtree(provision / name, ignore_errors=True)
     port.harden_enforcing_init(root)
+    report['loop_control_relabel'] = port.relabel_bootstrap_loop_control(root)
     report['duplicate_vendor_property_contexts_removed'] = deduplicate_vendor_property_contexts(root, port)
     report['boot_adb'] = port.install_noauth_boot_adb(root, assets)
     report['boot_adb']['runtime_boot_verified'] = (

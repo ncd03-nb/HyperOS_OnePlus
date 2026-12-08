@@ -600,10 +600,27 @@ def install_a15_privapp_permissions(root, profile):
             'sha256': hashlib.sha256(target.read_bytes()).hexdigest()}
 
 
-def is_hyperos3_sdk36(root, props):
+def is_hyperos3(props):
     version = props.get('ro.mi.os.version.incremental', '')
     major = props.get('ro.mi.os.version.code')
-    return sdk(root) == 36 and (major == '3' or (not major and version.startswith('OS3.')))
+    return major == '3' or (not major and version.startswith('OS3.'))
+
+
+def is_hyperos3_sdk36(root, props):
+    return sdk(root) == 36 and is_hyperos3(props)
+
+
+def donor_hyperos_props(root):
+    merged = {}
+    xiaomieu = False
+    for rel in ('mi_ext/etc/build.prop', 'system/mi_ext/etc/build.prop',
+                'system/system/build.prop', 'product/etc/build.prop'):
+        props = properties(root / rel)
+        merged.update(props)
+        mod_device = props.get('ro.product.mod_device', '').lower().split('_')
+        if props.get('ro.xiaomi.eu.ota_device') or 'xiaomieu' in mod_device:
+            xiaomieu = True
+    return merged, xiaomieu
 
 
 CALENDAR_PRIVAPP = ('MiuiCalendar', (
@@ -640,11 +657,9 @@ def install_hyperos3_privapp_permissions(root):
 
 def install_xiaomieu_privapp_permissions(root, profile):
     """Select the Xiaomi.eu-specific allowlist without relying on a regional version suffix."""
-    props = properties(root / 'product/etc/build.prop')
-    mod_device = props.get('ro.product.mod_device', '').lower().split('_')
-    if not is_hyperos3_sdk36(root, props) or not (
-            props.get('ro.xiaomi.eu.ota_device') or 'xiaomieu' in mod_device):
-        return {'installed': False, 'reason': 'Requires Xiaomi.eu HyperOS 3 Android 16'}
+    props, is_eu = donor_hyperos_props(root)
+    if sdk(root) not in (35, 36) or not is_hyperos3(props) or not is_eu:
+        return {'installed': False, 'reason': 'Requires Xiaomi.eu HyperOS 3 Android 15 or 16'}
     applications = json.loads((profile / 'xiaomieu_privapp.json').read_text('utf-8'))
     partitions = {part: install_partition_privapp_permissions(root, part, 'ace3v-hyperos3-eu', apps)
                   for part, apps in applications.items()}
@@ -991,6 +1006,27 @@ def remove_setupwizard(root):
     set_props(root / 'product/etc/build.prop', {'ro.setupwizard.mode': 'DISABLED',
               'setupwizard.feature.baseline_setupwizard_enabled': 'false'})
     return removed
+
+
+def relabel_bootstrap_loop_control(root):
+    """Relabel /dev/loop-control before ueventd so apexd-bootstrap can stat it on newer ramdisks."""
+    path = root / 'system/system/etc/init/hw/init.rc'
+    if not path.is_file():
+        return False
+    text = path.read_text('utf-8')
+    if re.search(r'^[ \t]+restorecon\s+/dev/loop-control\b', text, re.M):
+        return False
+    updated, count = re.subn(
+        r'^([ \t]+)(start ueventd\b[^\n]*\n)',
+        r'\1restorecon /dev/loop-control\n\1\2',
+        text,
+        count=1,
+        flags=re.M,
+    )
+    if count == 0:
+        return False
+    write(path, updated)
+    return True
 
 
 def harden_enforcing_init(root):
@@ -1486,9 +1522,11 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
                                  else 'u:object_r:vendor_file:s0']
         odm_meta.save()
         report['boot_adb'] = install_noauth_boot_adb(root, assets)
+        report['loop_control_relabel'] = relabel_bootstrap_loop_control(root)
+        if ace15 or ace16:
+            report['xiaomieu_privapp_permissions'] = install_xiaomieu_privapp_permissions(root, profile)
         if ace16:
             report['privapp_permissions'] = install_hyperos3_privapp_permissions(root)
-            report['xiaomieu_privapp_permissions'] = install_xiaomieu_privapp_permissions(root, profile)
             from a16_fingerprint import install as install_a16_fingerprint
             report['fingerprint'] = install_a16_fingerprint(
                 root, profile / 'fingerprint', sys.modules[__name__])
