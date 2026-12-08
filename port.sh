@@ -419,8 +419,12 @@ VENDOR_BP="$VENDOR/build.prop"
 log "[1-2] assembling mi_ext and preserving source metadata"
 run "$PY" "$HERE/lib/port_compat.py" assemble "$WORK" --device "$DEVICE"
 
-log "[3] system/system/build.prop: home + dexopt"
-apply_fix "$SYS/build.prop" "# $SIG" system.build.prop
+log "[3] system/system/build.prop: dexopt"
+if [[ ( "$DONOR_SDK" == 35 || "$DONOR_SDK" == 36 ) && $(cat "$INFO/rom_version.txt") == OS3.* ]]; then
+    prop_append "$SYS/build.prop" "# $SIG" 'pm.dexopt.shared=verify'
+else
+    apply_fix "$SYS/build.prop" "# $SIG" system.build.prop
+fi
 
 log "[4] tagging ro.mi.os.version.incremental with | $SIG"
 tag_incremental "$PROD_BP"

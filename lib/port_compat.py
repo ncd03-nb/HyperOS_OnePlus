@@ -213,6 +213,45 @@ DONOR_PROP_PATHS = ('system/system/build.prop', 'system/system/etc/build.prop',
                     'system_ext/build.prop', 'system_ext/etc/build.prop',
                     'product/build.prop', 'product/etc/build.prop', 'mi_ext/etc/build.prop')
 IDENTITY_FIELDS = ('model', 'device', 'name')
+HOME_PROP = 'ro.miui.product.home'
+MIUI_HOME = 'com.miui.home'
+GLOBAL_HOME = 'com.mi.android.globallauncher'
+
+
+def preserve_hyperos3_home(root):
+    """Keep the OS3 settings provider authority matched to the shipped launcher."""
+    props, _ = donor_hyperos_props(root)
+    if sdk(root) not in (35, 36) or not is_hyperos3(props):
+        return None
+    # The global and China launchers ship in distinct system app directories.
+    # With both present, the donor's configured selection decides which is active.
+    directories = {'MiLauncherGlobal': GLOBAL_HOME, 'PocoLauncher': GLOBAL_HOME,
+                   'PocoHome': GLOBAL_HOME, 'MiuiHome': MIUI_HOME, 'MiuiHomeT': MIUI_HOME}
+    names = {directories[apk.parent.name]
+             for relative in ('product', 'system_ext', 'system/system')
+             for bucket in ('priv-app', 'app')
+             for apk in (root / relative / bucket).glob('*/*.apk')
+             if apk.parent.name in directories}
+    if len(names) != 1:
+        return None
+    package = names.pop()
+    roots = ('system/system', 'system_ext', 'product', 'vendor', 'odm',
+             'mi_ext', 'system/mi_ext')
+    for relative in roots:
+        part = root / relative
+        for suffix in ('build.prop', 'etc/build.prop', 'etc/prop.default'):
+            path = part / suffix
+            if HOME_PROP in properties(path):
+                set_props(path, {HOME_PROP: package})
+        for path in (part / 'etc/init').rglob('*.rc'):
+            original = path.read_text('utf-8')
+            updated = re.sub(r'^([ \t]*setprop[ \t]+ro\.miui\.product\.home[ \t]+["\x27]?)'
+                             r'(?:com\.miui\.home|com\.mi\.android\.globallauncher)(?=["\x27]?[ \t]*(?:#|$))',
+                             lambda match: match[1] + package, original, flags=re.M)
+            if updated != original:
+                write(path, updated)
+    set_props(root / 'system/system/build.prop', {HOME_PROP: package})
+    return package
 
 
 def resolve_generic_donor_identity(saved, props):
@@ -603,7 +642,8 @@ def install_a15_privapp_permissions(root, profile):
 def is_hyperos3(props):
     version = props.get('ro.mi.os.version.incremental', '')
     major = props.get('ro.mi.os.version.code')
-    return major == '3' or (not major and version.startswith('OS3.'))
+    name = props.get('ro.mi.os.version.name', '')
+    return major == '3' or (not major and (version.startswith('OS3.') or name == 'OS3' or name.startswith('OS3.')))
 
 
 def is_hyperos3_sdk36(root, props):
@@ -1449,9 +1489,12 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
                 ET.SubElement(array, 'item').text = value
         write(feature, ET.tostring(xml.getroot(), encoding='unicode') + '\n')
         report['display_config'] = install_display_config(root, profile)
-        set_props(root / 'product/etc/build.prop', {'ro.miui.region': 'cn',
-                  'ro.miui.product.home': 'com.miui.home', 'ro.apex.updatable': 'true',
-                  'ro.hardware.fp.fod': 'true', 'ro.hardware.fp.fod.c': 'true'})
+        product_props = {'ro.miui.region': 'cn', 'ro.apex.updatable': 'true',
+                         'ro.hardware.fp.fod': 'true', 'ro.hardware.fp.fod.c': 'true'}
+        donor_props, _ = donor_hyperos_props(root)
+        if not is_hyperos3(donor_props):
+            product_props[HOME_PROP] = MIUI_HOME
+        set_props(root / 'product/etc/build.prop', product_props)
         set_props(root / 'vendor/build.prop', properties(profile / 'vendor.build.prop'))
         # Remove inherited OP13 LTPO/physical-resolution policy, absent in booted R3.
         remove = ('persist.vendor.disable_idle_fps.threshold', 'ro.vendor.display.switch_resolution.support',
@@ -1555,6 +1598,9 @@ def finish(root, device, stock, assets, adb=False, compiler='secilc'):
         force_adb(root, assets, ace16=ace16)
     if report['donor_sdk'] == 37:
         report['donor_identity'] = restore_donor_identity(root)
+    home = preserve_hyperos3_home(root)
+    if home:
+        report['home_package'] = home
     write(root / 'port_compat.json', json.dumps(report, indent=2) + '\n')
     return report
 

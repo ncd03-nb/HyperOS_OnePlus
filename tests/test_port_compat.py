@@ -18,6 +18,25 @@ import port_compat as port
 import erofs_config
 
 
+class HyperOS3HomeTests(unittest.TestCase):
+    def test_regional_launcher_matches_provider_on_android_15_and_16(self):
+        for sdk in (35, 36):
+            for folder, package in (('MiLauncherGlobal', port.GLOBAL_HOME), ('MiuiHome', port.MIUI_HOME)):
+                with self.subTest(sdk=sdk, folder=folder), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    system = root / 'system/system/build.prop'
+                    product = root / 'product/etc/build.prop'
+                    init = root / 'system_ext/etc/init/init.miui.ext.rc'
+                    port.write(system, f'ro.build.version.sdk={sdk}\n')
+                    port.write(product, 'ro.mi.os.version.incremental=OS3.0.1.0\nro.miui.product.home=com.miui.home\n')
+                    port.write(init, 'on boot\n    setprop ro.miui.product.home "com.miui.home"\n')
+                    port.write(root / f'product/priv-app/{folder}/{folder}.apk', 'fixture')
+                    self.assertEqual(port.preserve_hyperos3_home(root), package)
+                    self.assertEqual(port.properties(system)[port.HOME_PROP], package)
+                    self.assertEqual(port.properties(product)[port.HOME_PROP], package)
+                    self.assertIn(f'setprop {port.HOME_PROP} "{package}"', init.read_text())
+
+
 def fixture(root, sdk=36):
     for part in (*port.PARTS, 'mi_ext'):
         (root / part).mkdir(parents=True)
