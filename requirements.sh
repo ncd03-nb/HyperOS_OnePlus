@@ -41,6 +41,45 @@ install_packages() {
     esac
 }
 
+check_selinux_tools() (
+    local tool probe
+    for tool in secilc seinfo; do
+        if ! command -v "$tool"; then
+            echo "Missing SELinux build tool: $tool" >&2
+            return 1
+        fi
+    done
+
+    probe="$(mktemp -d)"
+    trap 'rm -rf -- "$probe"' EXIT
+    cat > "$probe/probe.cil" <<'CIL'
+(class file (read))
+(classorder (file))
+(sid kernel)
+(sidorder (kernel))
+(user system_u)
+(role system_r)
+(type probe_t)
+(userrole system_u system_r)
+(roletype system_r probe_t)
+(sensitivity s0)
+(sensitivityorder (s0))
+(userlevel system_u (s0))
+(userrange system_u ((s0) (s0)))
+(sidcontext kernel (system_u system_r probe_t ((s0) (s0))))
+(allow probe_t self (file (read)))
+CIL
+    echo "== checking SELinux toolchain =="
+    if ! secilc -o "$probe/policy" -f /dev/null "$probe/probe.cil"; then
+        echo "secilc failed to compile the test policy" >&2
+        return 1
+    fi
+    if ! seinfo "$probe/policy" --permissive; then
+        echo "seinfo failed to read the compiled test policy" >&2
+        return 1
+    fi
+)
+
 # rhythmcache/payload-dumper-rust — reads payload.bin or a ROM zip directly.
 PDR_TAG="payload-dumper-rust-v0.8.4"
 PDR_ASSET="payload_dumper-linux-x86_64.zip"
@@ -68,10 +107,7 @@ install_payload_dumper() {
 }
 
 install_packages
-if ! secilc --help >/dev/null || ! seinfo --version; then
-    echo "SELinux build tools are unusable: secilc and seinfo must run before building a port" >&2
-    exit 1
-fi
+check_selinux_tools
 install_payload_dumper
 chmod +x "$HERE/bin/Linux/x86_64/mkfs.erofs" "$HERE/bin/Linux/x86_64/extract.erofs" 2>/dev/null || true
 echo "== requirements installed. now run:  ./port.sh --stock <op13-rom> --hyperos <hyperos-rom> =="
