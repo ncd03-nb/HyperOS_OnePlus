@@ -68,7 +68,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Keep the policy compiler and filesystem toolchain on the tested LTS.
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -88,6 +89,7 @@ jobs:
         run: python3 scripts/notify.py start
 
       - name: Install requirements
+        shell: bash
         env:
           DRIVE_SERVICE_ACCOUNT_CONFIGURED: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON != '' }}
         run: |

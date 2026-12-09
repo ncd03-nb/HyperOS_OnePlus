@@ -28,8 +28,8 @@ install_packages() {
             $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar secilc setools e2fsprogs erofs-utils
             ;;
         *debian*|*ubuntu*|*mint*|*pop*)
-            $SUDO apt-get update
-            $SUDO apt-get install -y python3 aria2 curl unzip zip tar secilc setools e2fsprogs erofs-utils
+            $SUDO apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+            $SUDO apt-get -o Acquire::Retries=3 install -y python3 aria2 curl unzip zip tar secilc setools e2fsprogs erofs-utils
             ;;
         *fedora*|*rhel*|*centos*)
             $SUDO dnf install -y python3 aria2 curl unzip zip tar secilc setools-console e2fsprogs erofs-utils
@@ -68,6 +68,10 @@ install_payload_dumper() {
 }
 
 install_packages
+if ! secilc --help >/dev/null || ! seinfo --version; then
+    echo "SELinux build tools are unusable: secilc and seinfo must run before building a port" >&2
+    exit 1
+fi
 install_payload_dumper
 chmod +x "$HERE/bin/Linux/x86_64/mkfs.erofs" "$HERE/bin/Linux/x86_64/extract.erofs" 2>/dev/null || true
 echo "== requirements installed. now run:  ./port.sh --stock <op13-rom> --hyperos <hyperos-rom> =="
