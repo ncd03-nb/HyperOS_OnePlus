@@ -119,6 +119,26 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(before, self.snapshot())
             self.descriptor['patches'][0]['patch_sha256'] = runtime.sha((self.profile / 'sensor.bsdiff').read_bytes())
 
+    def test_same_marble_release_can_patch_rebuilt_framework_without_disabling_other_guards(self):
+        jar = 'system_ext/framework/miui-framework.jar'
+        prop = 'system/system/build.prop'
+        self.put(jar, b'rebuilt framework')
+        self.descriptor['patches'].append(dict(self.descriptor['patches'][0], path=jar))
+        self.descriptor['micharge_donor_version'] = 'V14.0.27.0.TMRCNXM'
+        self.save()
+        self.put(prop, b'ro.build.version.sdk=33\nro.build.version.incremental=V14.0.27.0.TMRCNXM\n')
+        with patch('a13_micharge.patch_framework', return_value=b'patched framework') as patch_jar:
+            before = self.snapshot()
+            descriptor, planned = self.run_preflight()
+            self.assertIn((jar, b'patched framework'), planned)
+            self.assertEqual(descriptor['framework_method_patch']['before_sha256'],
+                             runtime.sha(b'rebuilt framework'))
+            self.assertEqual(before, self.snapshot())
+            self.put(prop, b'ro.build.version.sdk=33\nro.build.version.incremental=V14.0.25.0.TMRCNXM\n')
+            with self.assertRaisesRegex(ValueError, 'Unverified MIUI14 binary'):
+                self.run_preflight()
+            patch_jar.assert_called_once_with(b'rebuilt framework')
+
 
 class FlowTests(unittest.TestCase):
     def test_repeated_vendor_recipe_keeps_one_route_and_rejects_conflicting_types(self):

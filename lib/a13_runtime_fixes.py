@@ -10,6 +10,7 @@ import lzma
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -47,7 +48,22 @@ def preflight(root, profile, port):
         current = path.read_bytes()
         digest = sha(current)
         if digest not in (entry['before_sha256'], entry['after_sha256']):
-            raise ValueError('Unverified MIUI14 binary: ' + entry['path'] + ' sha256=' + digest)
+            message = 'Unverified MIUI14 binary: ' + entry['path'] + ' sha256=' + digest
+            version = descriptor.get('micharge_donor_version')
+            if entry['path'] != 'system_ext/framework/miui-framework.jar' or not version:
+                raise ValueError(message)
+            from rom_identity import donor_info
+            if donor_info(root, 33)['version'] != version:
+                raise ValueError(message)
+            from a13_micharge import patch_framework
+            try:
+                data = patch_framework(current)
+            except (ValueError, IndexError, struct.error, zipfile.BadZipFile) as error:
+                raise ValueError(f'{message}; {error}') from error
+            descriptor['framework_method_patch'] = {'path': entry['path'],
+                'before_sha256': digest, 'after_sha256': sha(data), 'method': 'IMiCharge.getMiChargePath'}
+            planned.append((entry['path'], data))
+            continue
         patch = inside(profile, entry['patch']).read_bytes()
         if sha(patch) != entry['patch_sha256']:
             raise ValueError('Corrupt SDK33 patch: ' + entry['patch'])
@@ -262,6 +278,11 @@ def finish(root, assets, compiler, port, adb=False):
               'profile': descriptor['name'], 'noauth_boot_adb': True,
               'force_adb': adb, 'secure_boot_adb': False, 'crypto_log_wrapper': False,
               'binary_patches': descriptor['patches']}
+    if 'framework_method_patch' in descriptor:
+        method_patch = descriptor['framework_method_patch']
+        report['binary_patches'] = [
+            method_patch if entry['path'] == method_patch['path'] else entry
+            for entry in descriptor['patches']]
     for relative, data in planned:
         label = 'system_lib_file' if relative.endswith('/libace3v_binder_compat.so') else None
         install_file(root, relative, data, port, label)

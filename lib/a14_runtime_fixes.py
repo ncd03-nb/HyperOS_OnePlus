@@ -17,25 +17,30 @@ def _uleb(data, offset):
     raise ValueError('Invalid DEX ULEB128')
 
 
-def _dex_tables(data):
+def _dex_strings(data):
+    count, table = struct.unpack_from('<2I', data, 56)
+    strings = []
+    for i in range(count):
+        offset = struct.unpack_from('<I', data, table + i * 4)[0]
+        _, offset = _uleb(data, offset)
+        # Descriptors/method names are ASCII. Other strings stay in modified UTF-8.
+        strings.append(data[offset:data.index(0, offset)])
+    return strings
+
+
+def _dex_tables(data, *, verify_signature=True):
     if len(data) < 112:
         raise ValueError('Truncated DEX header')
     if data[:8] not in (b'dex\n035\0', b'dex\n037\0', b'dex\n038\0', b'dex\n039\0'):
         raise ValueError('Unsupported DEX format')
     if struct.unpack_from('<I', data, 32)[0] != len(data):
         raise ValueError('Invalid DEX size')
-    if hashlib.sha1(data[32:]).digest() != data[12:32]:
+    if verify_signature and hashlib.sha1(data[32:]).digest() != data[12:32]:
         raise ValueError('Invalid DEX signature')
     if zlib.adler32(data[12:]) & 0xffffffff != struct.unpack_from('<I', data, 8)[0]:
         raise ValueError('Invalid DEX checksum')
-    sc, so, tc, to, pc, po = struct.unpack_from('<6I', data, 56)
-    strings = []
-    for i in range(sc):
-        offset = struct.unpack_from('<I', data, so + i * 4)[0]
-        _, offset = _uleb(data, offset)
-        # Descriptors/method names are ASCII; unrelated modified-UTF8 strings
-        # need not be decoded to locate the method.
-        strings.append(data[offset:data.index(0, offset)])
+    tc, to, pc, po = struct.unpack_from('<4I', data, 64)
+    strings = _dex_strings(data)
     types = [strings[struct.unpack_from('<I', data, to + i * 4)[0]] for i in range(tc)]
     protos = []
     for i in range(pc):

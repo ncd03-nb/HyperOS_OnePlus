@@ -2,6 +2,7 @@
   "sdk": 33,
   "vendor_mapping": "34.0",
   "name": "miui14-marble-v14.0.27.0-tmrcnxm-ace3v-sdk34",
+  "micharge_donor_version": "V14.0.27.0.TMRCNXM",
   "patches": [
     {
       "path": "system/system/lib64/libsensorservice.so",

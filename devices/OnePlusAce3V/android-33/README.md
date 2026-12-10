@@ -12,6 +12,9 @@ used locally and in Actions. `--apex-stock` is not required for SDK33.
 
 The original case was a toolbuild port with generic `ossi` properties. Binary
 hashes, rather than that generic device name, identify the supported libraries.
+For rebuilt `V14.0.27.0.TMRCNXM` framework JARs, the porter verifies the
+instructions, referenced symbols and exception handlers of
+`IMiCharge.getMiChargePath` before patching that method in place.
 Other SDK33 donors or newer hardware bases fail with the mismatching path/hash
 before this finishing pass writes compatibility files. Supporting a new binary
 requires auditing its ABI and adding a verified profile; offsets from this one
