@@ -6,6 +6,7 @@ system/core/libsparse/sparse_format.h. Geometry/header/table SHA256 are checked.
 """
 import bisect
 import hashlib
+import heapq
 from pathlib import Path
 import re
 import struct
@@ -23,6 +24,7 @@ class ImageReader:
         self.physical_size = Path(path).stat().st_size
         self.size = self.physical_size
         self.chunks = []
+        self.block_size = None
         try:
             prefix = self._physical(0, min(28, self.physical_size))
             self.sparse = len(prefix) >= 4 and struct.unpack_from('<I', prefix)[0] == SPARSE_MAGIC
@@ -53,6 +55,7 @@ class ImageReader:
             raise ValueError('Unsupported sparse header')
         if count > (self.physical_size - header_size) // chunk_header:
             raise ValueError('Invalid sparse chunk count')
+        self.block_size = block_size
         physical, logical = header_size, 0
         for _ in range(count):
             kind, _, chunk_blocks, total = struct.unpack('<2H2I', self._physical(physical, 12))
@@ -106,6 +109,74 @@ class ImageReader:
             offset += take
             size -= take
         return bytes(result)
+
+
+class SparseOverlay:
+    """Read numbered sparse files in a shared logical address space."""
+
+    sparse = True
+
+    def __init__(self, paths):
+        self.readers = []
+        self.starts = []
+        self.segments = []
+        try:
+            for path in paths:
+                reader = ImageReader(path)
+                self.readers.append(reader)
+                if not reader.sparse:
+                    raise ValueError(f'Split super shard is not an Android sparse image: {path.name}')
+            first = self.readers[0]
+            self.size = first.size
+            if any((reader.size, reader.block_size) != (self.size, first.block_size)
+                   for reader in self.readers):
+                raise ValueError('Incompatible split super sparse geometry')
+
+            events = {}
+            sources = []
+            for priority, reader in enumerate(self.readers):
+                for start, length, kind, _ in reader.chunks:
+                    # DONT_CARE advances the offset without erasing earlier writes.
+                    if kind == 0xcac3:
+                        continue
+                    key = len(sources)
+                    sources.append(reader)
+                    events.setdefault(start, []).append((True, priority, key))
+                    events.setdefault(start + length, []).append((False, priority, key))
+            boundaries = sorted(events.keys() | {0, self.size})
+            active = set()
+            pending = []
+            for start, end in zip(boundaries, boundaries[1:]):
+                for add, priority, key in events.get(start, ()):
+                    if add:
+                        active.add(key)
+                        heapq.heappush(pending, (-priority, key))
+                    else:
+                        active.remove(key)
+                while pending and pending[0][1] not in active:
+                    heapq.heappop(pending)
+                self.starts.append(start)
+                self.segments.append((end, sources[pending[0][1]] if pending else None))
+        except Exception:
+            self.close()
+            raise
+
+    def read_at(self, offset, size):
+        if offset < 0 or size < 0 or offset + size > self.size:
+            raise ValueError('Extent outside split super image')
+        result = bytearray()
+        while size:
+            index = bisect.bisect_right(self.starts, offset) - 1
+            end, reader = self.segments[index]
+            length = min(size, end - offset)
+            result.extend(reader.read_at(offset, length) if reader else bytes(length))
+            offset += length
+            size -= length
+        return bytes(result)
+
+    def close(self):
+        for reader in self.readers:
+            reader.close()
 
 
 def _checksum(data, start, end):
@@ -181,10 +252,10 @@ def read_metadata(reader):
     raise ValueError('; '.join(errors))
 
 
-def extract(path, output, parts, optional=()):
+def extract(path, output, parts, optional=(), *, shards=()):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    reader = ImageReader(path)
+    reader = SparseOverlay(shards) if shards else ImageReader(path)
     try:
         metadata = read_metadata(reader)
         jobs = {}

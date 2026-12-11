@@ -96,8 +96,10 @@ donor identity used for packaging.
 ZIP, `payload.bin`, a raw or Android sparse `super.img`, a directory of raw
 images, or extracted trees with their `config/` metadata. ZIPs built by
 `nothingsvn_xiaomi-toolbuild` are supported: the porter finds `super/super.img`
-inside the archive and extracts only the requested logical partitions. Nested
-raw images are also supported. Populated `_a`/`_b` names are normalized to
+inside the archive and extracts only the requested logical partitions.
+Xiaomi.eu ZIPs with numbered Android sparse images (`images/super.img.0`,
+`images/super.img.1`, …) are read in numeric order using their shared super
+address space. Nested raw images are also supported. Populated `_a`/`_b` names are normalized to
 `system.img`, etc.; empty slots are skipped. Flashing scripts and firmware
 images from the donor package are not executed or installed. The finished ZIP
 lands in `out/`. Super extraction is built into Python and requires neither

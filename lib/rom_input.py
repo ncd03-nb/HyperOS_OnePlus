@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve payload, nested raw images, and toolbuild ZIP -> super/super.img."""
+"""Resolve payload, raw partition images, and single or split super images."""
 import argparse
 import json
 from pathlib import Path, PurePosixPath
@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 from super_extractor import extract as extract_super
@@ -24,6 +25,34 @@ def select_raw(entries, part, basename):
                       (item.file_size if isinstance(item, zipfile.ZipInfo) else item.stat().st_size) != 0]
         if candidates:
             return choose(candidates, name)
+
+
+def select_super(entries, logical_path):
+    images = []
+    numbered = {}
+    for entry in entries:
+        path = logical_path(entry)
+        if path.name == 'super.img':
+            images.append(entry)
+            continue
+        match = re.fullmatch(r'super\.img\.([0-9]+)', path.name)
+        if match:
+            number = int(match[1])
+            if number in numbered:
+                raise ValueError(f'Duplicate split super shard index: {number}')
+            numbered[number] = entry
+    if images and numbered:
+        raise ValueError('Mixed standalone super.img and numbered super shards')
+    if numbered:
+        if sorted(numbered) != list(range(len(numbered))):
+            raise ValueError('Missing split super shard: expected contiguous indices starting at 0')
+        shards = [numbered[index] for index in range(len(numbered))]
+        if len({logical_path(entry).parent for entry in shards}) != 1:
+            raise ValueError('Split super shards must share the same directory')
+        return None, shards
+    if images:
+        return choose(images, 'super.img'), []
+    return None, []
 
 
 def copy_stream(source, target):
@@ -47,17 +76,20 @@ def prepare(source, output, parts, payload_tool=None, optional=()):
     payload = None
     super_image = None
     if source.is_dir():
-        entries = [path for path in source.rglob('*.img') if path.is_file()]
+        entries = [path for path in source.rglob('*.img*') if path.is_file()]
         for part in parts:
             image = select_raw(entries, part, lambda path: path.name)
             if image:
                 with image.open('rb') as stream:
                     copy_stream(stream, output / (part + '.img'))
                 report['partitions'][part] = {'source': str(image)}
-        supers = [path for path in entries if path.name == 'super.img']
-        if required - report['partitions'].keys() or (supers and len(report['partitions']) != len(parts)):
-            super_image = choose(supers, 'super.img')
         report['source_type'] = 'image_directory'
+        missing = [part for part in parts if part not in report['partitions']]
+        if missing:
+            super_image, shards = select_super(entries, lambda path: path)
+            if shards:
+                report['super_members'] = [str(path) for path in shards]
+                report['partitions'].update(extract_super(None, output, missing, optional, shards=shards))
     elif zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as bundle:
             entries = [item for item in bundle.infolist() if not item.is_dir()]
@@ -75,14 +107,28 @@ def prepare(source, output, parts, payload_tool=None, optional=()):
                         with bundle.open(image) as stream:
                             copy_stream(stream, output / (part + '.img'))
                         report['partitions'][part] = {'zip_member': image.filename}
-                supers = [item for item in entries if PurePosixPath(item.filename).name == 'super.img']
-                if required - report['partitions'].keys() or (supers and len(report['partitions']) != len(parts)):
-                    image = choose(supers, 'super.img')
+                report['source_type'] = 'raw_image_zip'
+                missing = [part for part in parts if part not in report['partitions']]
+                image, shards = None, []
+                if missing:
+                    image, shards = select_super(entries, lambda item: PurePosixPath(item.filename))
+                if image:
                     super_image = output / '.input_super.img'
                     with bundle.open(image) as stream:
                         copy_stream(stream, super_image)
                     report['super_member'] = image.filename
-                report['source_type'] = 'super_zip' if super_image else 'raw_image_zip'
+                    report['source_type'] = 'super_zip'
+                elif shards:
+                    report['source_type'] = 'split_super_zip'
+                    report['super_members'] = [item.filename for item in shards]
+                    with tempfile.TemporaryDirectory(prefix='.input_split_super_', dir=output) as directory:
+                        paths = []
+                        for index, item in enumerate(shards):
+                            path = Path(directory) / f'super.img.{index}'
+                            with bundle.open(item) as stream:
+                                copy_stream(stream, path)
+                            paths.append(path)
+                        report['partitions'].update(extract_super(None, output, missing, optional, shards=paths))
     else:
         with source.open('rb') as stream:
             magic = stream.read(4)
@@ -111,7 +157,7 @@ def prepare(source, output, parts, payload_tool=None, optional=()):
         if part in optional and part not in report['partitions']:
             continue
         if not (output / (part + '.img')).is_file() or not (output / (part + '.img')).stat().st_size:
-            raise ValueError(f'{part}.img was not produced')
+            raise ValueError(f'{part}.img was not produced; check that the ROM contains the requested partition')
     for temporary in (payload, super_image):
         if temporary and temporary.parent == output and temporary.name.startswith('.input_'):
             temporary.unlink()

@@ -167,6 +167,52 @@ class ROMInputTests(unittest.TestCase):
         self.assertEqual((self.root / 'out/system.img').read_bytes(), self.expected)
         self.assertEqual({p.name for p in (self.root / 'out').iterdir()}, {'system.img', 'input_manifest.json'})
 
+    def test_xiaomieu_split_super_overlays_sparse_shards_in_numeric_order(self):
+        metadata = bytearray(self.raw)
+        metadata[32768:36864] = bytes(4096)
+        fill = bytearray(len(metadata))
+        fill[32768:36864] = b'1234' * 1024
+        raw = bytearray(len(metadata))
+        raw[32768:36864] = bytes(range(256)) * 16
+        blocks = {0: metadata, 2: fill, 10: raw}
+        shards = {f'images/super.img.{index}': sparse_fixture(blocks.get(index, bytes(len(metadata))))
+                  for index in range(11)}
+        path = self.root / 'xiaomi.eu.zip'
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as bundle:
+            for name, contents in sorted(shards.items()):
+                bundle.writestr(name, contents)
+            bundle.writestr('images/boot.img', b'ignored firmware')
+            bundle.writestr('windows_install_upgrade.bat', b'ignored script')
+        output = self.root / 'zip-out'
+        report = rom_input.prepare(path, output, ['system', 'mi_ext'], optional=['mi_ext'])
+        expected = bytes(raw[32768:36864]) + bytes(4096)
+        self.assertEqual(report['source_type'], 'split_super_zip')
+        self.assertEqual(report['super_members'], list(shards))
+        self.assertEqual((output / 'system.img').read_bytes(), expected)
+        self.assertEqual({p.name for p in output.iterdir()}, {'system.img', 'input_manifest.json'})
+        partition_dir = self.root / 'unpacked'
+        partition_dir.mkdir()
+        for name, contents in shards.items():
+            (partition_dir / Path(name).name).write_bytes(contents)
+        local_output = self.root / 'dir-out'
+        rom_input.prepare(partition_dir, local_output, ['system'])
+        self.assertEqual((local_output / 'system.img').read_bytes(), expected)
+
+    def test_split_super_rejects_gaps_duplicates_and_inconsistent_geometry(self):
+        for names, error in (
+                (('0', '2'), 'Missing split super shard'),
+                (('0', '00'), 'Duplicate split super shard'),
+                (('0', '1'), 'Incompatible split super sparse geometry')):
+            with self.subTest(names=names):
+                path = self.root / 'xiaomi.eu.zip'
+                with zipfile.ZipFile(path, 'w') as bundle:
+                    bundle.writestr(f'images/super.img.{names[0]}', sparse_fixture(self.raw))
+                    bundle.writestr(f'images/super.img.{names[1]}', sparse_fixture(self.raw + bytes(4096)))
+                output = self.root / 'out'
+                with self.assertRaisesRegex(ValueError, error):
+                    rom_input.prepare(path, output, ['system'])
+                self.assertEqual(list(output.iterdir()), [])
+
     def test_nested_raw_images_normalized(self):
         path = self.root / 'rom.zip'
         with zipfile.ZipFile(path, 'w') as bundle:
